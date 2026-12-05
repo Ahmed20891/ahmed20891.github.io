@@ -9,7 +9,7 @@ webhook) can be switched off.
 1. **Every 2 min** it searches `project = ASAC AND status = "Waiting for Payment"`
    and keeps only the **Trainee Requests** request type.
 2. For each ticket with no open invoice it creates a Moyasar invoice:
-   - amount = Total Cost (`customfield_11636`) × 100 (halalas)
+   - amount = Total Training Cost (`customfield_14618`, formula) × 100 (halalas)
    - description = `Alsalama Academy training fee — ASAC-2 — <Trainee Name> (<Trainee ID>)`
    - metadata = `issue_key`, `trainee_name` (`customfield_13434`), `trainee_id` (`customfield_13457`)
    - saves `invoice_id ↔ issue_key ↔ amount` in `payments-db.json`
@@ -27,8 +27,8 @@ webhook) can be switched off.
 
 Safety rules:
 - One invoice per ticket. It is never charged twice.
-- If Total Cost changes, the old invoice is cancelled and a new one is created.
-- If Total Cost is empty, the service adds an internal comment and creates no invoice.
+- If Total Training Cost changes, the old invoice is cancelled and a new one is created.
+- If Total Training Cost is empty or below 1.00 SAR, the service adds an internal comment and creates no invoice.
 - If the amount doesn't match, the ticket is **not** marked Paid and an internal comment is added.
 - If a payment arrives after the ticket is already in Failed Payment, the service adds an
   internal comment asking for a manual move, because Failed Payment is a Done-category status.

@@ -7,7 +7,7 @@
  *
  *   1. INVOICE  — every PAY_POLL_INTERVAL_MINUTES it searches ASAC for
  *      "Trainee Requests" in "Waiting for Payment". For each ticket without an
- *      open invoice it creates a Moyasar invoice (amount = Total Cost), saves
+ *      open invoice it creates a Moyasar invoice (amount = Total Training Cost), saves
  *      issue_key ↔ invoice_id ↔ amount in payments-db.json and posts the
  *      payment link on the ticket (public comment → the trainee is notified).
  *
@@ -49,7 +49,7 @@ const STATUS_FAILED     = env("PAY_STATUS_FAILED",  "Failed Payment");
 const POLL_INTERVAL     = parseFloat(env("PAY_POLL_INTERVAL_MINUTES", "2")) * 60 * 1000;
 
 // Jira fields
-const CF_TOTAL_COST   = env("PAY_CF_TOTAL_COST",   "customfield_11636");
+const CF_TOTAL_COST   = env("PAY_CF_TOTAL_COST",   "customfield_14618");  // "Total Training Cost" (formula)
 const CF_TRAINEE_NAME = env("PAY_CF_TRAINEE_NAME", "customfield_13434");
 const CF_TRAINEE_ID   = env("PAY_CF_TRAINEE_ID",   "customfield_13457");
 const CF_INVOICE_URL  = env("PAY_CF_INVOICE_URL",  "customfield_14189");  // "Payment Link" (URL field); blank = off
@@ -231,6 +231,14 @@ async function setInvoiceUrlField(issueKey, url) {
 // ─── STEP 1: CREATE INVOICE FOR A "WAITING FOR PAYMENT" TICKET ────────────────
 const alerted = new Set();   // tickets already told about a data problem (once per run)
 
+// Jira search results can lag a few seconds behind a transition (e.g. a ticket
+// moved to Paid earlier in the same poll still shows up as waiting), so the
+// status is re-read from the issue itself before doing anything with side effects.
+async function stillWaiting(key) {
+  const live = await getIssue(key);
+  return (live.fields.status?.name || "").toLowerCase() === STATUS_WAITING.toLowerCase();
+}
+
 async function ensureInvoice(issue) {
   const key    = issue.key;
   const f      = issue.fields;
@@ -241,8 +249,9 @@ async function ensureInvoice(issue) {
   if (!amount || amount < 100) {   // Moyasar minimum is 1.00 SAR
     if (!alerted.has(key)) {
       alerted.add(key);
-      warn(`${key}: Total Cost (${CF_TOTAL_COST}) is empty or below 1.00 — invoice not created.`);
-      await comment(key, `Payment link not created: Total Cost is empty or invalid (${f[CF_TOTAL_COST] ?? "empty"}). ` +
+      warn(`${key}: Total Training Cost (${CF_TOTAL_COST}) is empty or below 1.00 — invoice not created.`);
+      await comment(key, `Payment link not created: Total Training Cost is empty or below 1.00 SAR ` +
+                         `(${f[CF_TOTAL_COST] ?? "empty"}). ` +
                          `Fix the field — the link is created automatically within a few minutes.`);
     }
     return;
@@ -256,7 +265,7 @@ async function ensureInvoice(issue) {
   // so leave the decision to them (told once).
   const paid = existing.find(r => r.status === "paid");
   if (paid) {
-    if (!alerted.has(key)) {
+    if (!alerted.has(key) && await stillWaiting(key)) {
       alerted.add(key);
       warn(`${key} is in "${STATUS_WAITING}" but invoice ${paid.id} is already paid — no new invoice.`);
       await comment(key, `This request already has a paid invoice (${paid.id}, ${fmt(paid.amount, paid.currency)}), ` +
@@ -277,9 +286,11 @@ async function ensureInvoice(issue) {
     return;
   }
 
+  if (!(await stillWaiting(key))) return;
+
   // Amount changed since the invoice was issued → cancel the old one first.
   if (open) {
-    log(`${key}: Total Cost changed ${fmt(open.amount)} → ${fmt(amount)}, replacing invoice ${open.id}`);
+    log(`${key}: Total Training Cost changed ${fmt(open.amount)} → ${fmt(amount)}, replacing invoice ${open.id}`);
     try { if (!PAY_DRY_RUN) await moyasar("PUT", `/invoices/${open.id}/cancel`); }
     catch (e) { warn(`cancel ${open.id}: ${e.message} — marking superseded anyway`); }
     updateInvoice(open.id, { status: "superseded" });
