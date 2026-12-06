@@ -1,72 +1,126 @@
-# Moyasar ↔ Jira payments (ASAC) — no Jira Automation rules
+# Alsalama Academy — Moyasar installment payments (ASAC)
 
-`payment-service.js` plugs into the existing certificate service and talks to
-Jira and Moyasar directly. Both Automation rules (Send web request + incoming
-webhook) can be switched off.
+Two files that plug into the certificate service:
 
-## Flow
+| File | What it does |
+|---|---|
+| `payment-service.js` | Installment plans, Moyasar links, reminders, statuses, Jira fields |
+| `payment-emails.js` | Bilingual (English / Arabic) branded email cards |
 
-1. **Every 2 min** it searches `project = ASAC AND status = "Waiting for Payment"`
-   and keeps only the **Trainee Requests** request type.
-2. For each ticket with no open invoice it creates a Moyasar invoice:
-   - amount = Total Training Cost (`customfield_14618`, formula) × 100 (halalas)
-   - description = `Alsalama Academy training fee — ASAC-2 — <Trainee Name> (<Trainee ID>)`
-   - metadata = `issue_key`, `trainee_name` (`customfield_13434`), `trainee_id` (`customfield_13457`)
-   - saves `invoice_id ↔ issue_key ↔ amount` in `payments-db.json`
-   - writes the link to **Payment Link** (`customfield_14189`) and posts it as a **public comment**,
-     so the trainee gets the JSM email
-3. It gets the result in one of two ways (either one is enough):
-   - **Webhook** `POST /payments/moyasar/webhook`: checks `secret_token` (timing-safe),
-     accepts only `payment_paid` / `payment_failed`, skips duplicate event ids,
-     **re-fetches the payment from Moyasar**, and checks amount and currency against the DB.
-   - **Polling**: each cycle re-reads every open invoice from Moyasar. This works with
-     no public URL. The webhook only makes updates instant.
-4. **paid** → transition to **Paid** (looked up by target status name, currently id 5).
-   **failed** → internal comment only; staff transition the ticket manually
-   (`PAY_ON_FAILED=transition` moves it to **Failed Payment** automatically instead).
+Both go next to `certificate-server.js`. They need no new npm packages (`nodemailer` is already installed).
+The logo is read from `assets/alsalama-logo.png`, the same file the certificates use.
 
-Safety rules:
-- One invoice per ticket. It is never charged twice.
-- If Total Training Cost changes, the old invoice is cancelled and a new one is created.
-- If Total Training Cost is empty or below 1.00 SAR, the service adds an internal comment and creates no invoice.
-- If the amount doesn't match, the ticket is **not** marked Paid and an internal comment is added.
-- If a payment arrives after the ticket is already in Failed Payment, the service adds an
-  internal comment asking for a manual move, because Failed Payment is a Done-category status.
+## How a training is billed
 
-## Wire-up (3 lines in `certificate-server.js`)
+Every training is paid **monthly**:
+
+- **Installments:** the number is `Training Duration In Months`, and the amount is `Total Training Cost` split evenly.
+- **Discount:** 25% off when "relative working at the hospital" = Yes. This also adds the `discount_applied` label.
+- **Locked price:** the price is fixed when installment 1 is created. The Academy verifies the relative field
+  during *Academy Review*, before the ticket reaches *Waiting for Payment*.
+
+Example: 6,900 SAR over 3 months with the discount = 3 × 1,725.00 SAR. Installment 1 is paid on **6 Dec**.
+
+| When | What happens |
+|---|---|
+| Ticket enters **Waiting for Payment** | Installment 1 link → email + public comment + **Payment Link** field |
+| Installment 1 paid (6 Dec) | → **Paid**. Month 1 = the nearest 1st of the month: paid on the 1st–15th → that month; 16th–31st → next month |
+| 25 Dec, 09:00 | Installment 2 link (7 days before 1 Jan). It replaces the Payment Link |
+| 1, 3, 5, 7, 9 Jan, 09:00 | Reminders every 48 h while unpaid |
+| 11 Jan (due + 7 days grace + 3) | → **Payment Overdue** + email. Reminders continue every 48 h |
+| Paid while overdue | → back to **Training In Progress** automatically |
+| 31 Jan (due + 30) | → **Training Suspended** + email. Automatic reminders stop. If it's paid afterwards, the service comments and the Academy moves the ticket back manually |
+| All paid | `fully_paid` label. Monthly Payment = "Fully paid · 3/3" |
+
+**One link at a time:** the next installment's link only goes out once the previous one is paid. The trainee never has two open links.
+
+**Each link stays valid until it's paid.** If one ever expires, a new link is sent at the next 09:00 run.
+
+**Failed attempts:**
+- **Installment 1:** the ticket goes to **Failed Payment** (`PAY_ON_FAILED=transition`). Paying the same link later moves it to Paid.
+- **Later installments:** the ticket stays in Training In Progress. The trainee gets a "try again" email.
+
+**Billing stops** when the ticket reaches any **Done-category** status. Two are excluded: Failed Payment and Clearance.
+Unpaid installments are cancelled, and refunds go to Finance.
+
+**Duration changes after the start:**
+- **Extension:** extra months are added at the locked monthly price.
+- **Reduction:** unpaid months beyond the new duration are removed.
+
+**Pay the remaining balance:** staff add the label `pay_remaining` to **Payment Status Label**. Within 2 minutes:
+- the current link is cancelled
+- one link for everything unpaid replaces it in the Payment Link field, and goes out by email
+- the label is removed automatically
+
+**Documents Submission:** when a ticket enters that status, the trainee gets a card asking for the
+*Health Checkup Report*, with a button to their portal request. If the ticket re-enters the status later, the card is sent again.
+
+## What the ticket shows
+
+| Field | Content |
+|---|---|
+| Payment Link (`14189`) | The current open link |
+| Monthly Payment (`14661`) | `Installment 2 of 3 · 1,725.00 SAR · due 01 Jan 2027 · paid 1/3 (1,725.00 SAR of 5,175.00 SAR) · 25% discount` |
+| Payment Status Label (`14660`) | `discount_applied` + one of `installment_due`, `payment_up_to_date`, `payment_overdue`, `training_suspended`, `fully_paid`, `billing_stopped`. Other labels are left alone |
+
+Useful filter: `project = ASAC AND "Payment Status Label" = payment_overdue`.
+
+## Emails
+
+Every event sends a card to the **trainee**, CC'd to `CERT_CC_EMAILS`, and posts the same message as a **public comment**.
+The trainee's address comes from the reporter (or `CF_CONTACT_EMAIL` if that's set).
+
+Card types:
+- installment link
+- remaining balance
+- reminder
+- overdue
+- suspended
+- payment received
+- payment failed
+- documents required
+
+You can preview them in a browser on the server: `http://127.0.0.1:3006/payments/preview/first`.
+Replace `first` with one of: `installment`, `reminder`, `overdue`, `suspended`, `received`, `failed`, `docs`.
+
+## ERP / ZATCA
+
+Each Moyasar invoice carries this metadata:
+- `issue_key`, `trainee_id`, `trainee_name`
+- `installment` ("2 of 3"), `installment_numbers`, `installments_total`, `kind`
+- `amount_before_discount`, `discount_pct`
+- `vat_rate`, `vat_included`, `net_amount`, `vat_amount`
+
+## Certificate hold
+
+Add one line at the top of `issueCertificate()` in `certificate-server.js`, after the "already issued" check:
 
 ```js
-// after: app.use(express.json());
-const payments = require("./payment-service");
-payments.mount(app);
-
-// inside start(), before app.listen(...) — independent of SMTP_HOST:
-payments.start();
+if (await payments.holdCertificateIfUnpaid(issueKey)) return { skipped: true, reason: "unpaid-installments" };
 ```
 
-Copy `payment-service.js` next to `certificate-server.js`. Then add the keys from
-`.env.payments.example` to `.env`. It needs no new npm packages.
-
-## Rollout
-
-1. `PAY_DRY_RUN=true`: check the logs to confirm it finds ASAC-2 and computes the right amount.
-2. Add `MOYASAR_SECRET_KEY=sk_test_…` and set `PAY_DRY_RUN=false`. Pay the link on ASAC-2
-   with test card 4111 1111 1111 1111. Within 2 min ASAC-2 moves to Paid through polling.
-3. Optional: add the webhook for instant updates. Expose **only** the webhook path through the reverse proxy:
-   ```nginx
-   location = /payments/moyasar/webhook {
-       proxy_pass http://127.0.0.1:3006;
-       proxy_set_header X-Forwarded-For $remote_addr;
-       client_max_body_size 64k;
-   }
-   ```
-   In Moyasar → Webhooks, set the URL `https://<host>/payments/moyasar/webhook`, the events
-   *payment_paid* and *payment_failed*, and a Secret Token equal to `MOYASAR_WEBHOOK_SECRET`.
-4. Turn off both Jira Automation rules. Switch to `sk_live_…` once finance signs off.
-   Webhooks whose live/test mode doesn't match the key are ignored.
+The certificate waits until every installment is paid; the service comments once that it's on hold. Paying updates
+the ticket, so the next certificate poll picks it up.
 
 ## Admin
 
-- `GET  /payments/health`: mode, open/paid counts
-- `GET  /payments/issue/ASAC-2`: invoices stored for a ticket (x-api-key)
-- `POST /payments/poll-now`: run a cycle immediately (x-api-key)
+- `GET  /payments/health`: plans active / completed / stopped, last daily run
+- `GET  /payments/issue/ASAC-30`: a ticket's full schedule and invoices (x-api-key)
+- `POST /payments/poll-now`: run a poll now (x-api-key)
+- `POST /payments/daily-now`: run the 09:00 job now (x-api-key)
+
+## Webhook (optional)
+
+Polling every 2 minutes is enough. For instant updates, expose only this path through the reverse proxy:
+
+```nginx
+location = /payments/moyasar/webhook {
+    proxy_pass http://127.0.0.1:3006;
+    client_max_body_size 64k;
+}
+```
+
+In Moyasar → Webhooks:
+- URL: `https://<host>/payments/moyasar/webhook`
+- Events: `payment_paid` and `payment_failed`
+- Secret Token: a random value, the same as `MOYASAR_WEBHOOK_SECRET` in `.env`
