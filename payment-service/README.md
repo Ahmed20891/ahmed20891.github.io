@@ -80,7 +80,7 @@ Card types:
 - payment failed
 - documents required
 
-You can preview them in a browser on the server: `http://127.0.0.1:3006/payments/preview/first`.
+You can preview them in a browser on the server: `http://127.0.0.1:3006/payments/preview/first?key=<PAY_API_KEY>`.
 Replace `first` with one of: `installment`, `reminder`, `overdue`, `suspended`, `received`, `failed`, `docs`.
 
 ## ERP / ZATCA

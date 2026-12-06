@@ -1162,8 +1162,10 @@ async function pollPayments() {
 // ─── ROUTES ───────────────────────────────────────────────────────────────────
 function requireKey(req, res, next) {
   if (PAY_API_KEY && safeEqual(req.get("x-api-key"), PAY_API_KEY)) return next();
+  // A browser cannot set a header, so read-only pages also accept ?key= (as the certificate service does)
+  if (PAY_API_KEY && req.method === "GET" && safeEqual(req.query.key, PAY_API_KEY)) return next();
   if (!PAY_API_KEY && ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress)) return next();
-  res.status(401).json({ error: "Invalid or missing x-api-key" });
+  res.status(401).json({ error: "Invalid or missing x-api-key (or ?key= on GET pages)" });
 }
 
 function mount(app) {
