@@ -86,8 +86,9 @@ function renderCard(card, { withLogo = fs.existsSync(LOGO_FILE), logoSrc = `cid:
         </td>
       </tr></table>
     </td></tr>
-    <tr><td align="center" style="padding:6px 28px 18px;font-size:11px;color:#8b98a8;word-break:break-all;">
-      ${esc(card.button.url)}
+    <tr><td align="center" style="padding:8px 28px 18px;font-size:12px;line-height:1.7;color:#8b98a8;">
+      If the button does not work, <a href="${esc(card.button.url)}" target="_blank" style="color:${t.accent};text-decoration:underline;">open this link</a>.
+      <div dir="rtl">إذا لم يعمل الزر، <a href="${esc(card.button.url)}" target="_blank" style="color:${t.accent};text-decoration:underline;">افتح هذا الرابط</a>.</div>
     </td></tr>` : "";
 
   const note = (card.noteEn || card.noteAr) ? `

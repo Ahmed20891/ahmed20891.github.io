@@ -109,6 +109,41 @@ the ticket, so the next certificate poll picks it up.
 - `POST /payments/poll-now`: run a poll now (x-api-key)
 - `POST /payments/daily-now`: run the 09:00 job now (x-api-key)
 
+### Testing a schedule without waiting (test key only)
+
+`POST /payments/test/simulate-day?date=YYYY-MM-DD` runs the 09:00 job as if it were that date:
+- **What it does:** sends the next link, reminders, Overdue and Suspended exactly as on that day.
+- **Live key:** refused (`403`).
+- **Bookkeeping:** the real daily run is not affected.
+
+```powershell
+$h = @{ "x-api-key" = "<PAY_API_KEY>" }
+Invoke-RestMethod -Method Post "http://127.0.0.1:3006/payments/test/simulate-day?date=2026-12-25" -Headers $h
+```
+
+## Go-live checklist
+
+1. **Test-mode scenarios passed:**
+   - installment 1 paid
+   - installment 1 declined → Failed Payment → paid
+   - link 2, reminder, Overdue, paid → back to Training In Progress
+   - Suspended
+   - `pay_remaining`
+   - Documents Submission
+   - billing stopped by a Done status
+2. **Fresh database for live:** stop the service. Rename `payments-db.json` → `payments-db.test.json`. Test-mode invoices
+   can't be read with a live key, and they would log a warning every poll.
+3. **`.env`:**
+   - `MOYASAR_SECRET_KEY=sk_live_…`
+   - `PAY_DRY_RUN=false`
+   - `PAY_POLL_INTERVAL_MINUTES=2`
+   - `CERT_CC_EMAILS=trainees@alsalamahospital.com`
+   - `PAY_INVOICE_EXPIRY_DAYS=60`
+4. **Run it as a Windows service** (NSSM or pm2), not in an open PowerShell window. Then it survives logoff and reboot.
+5. **Back up `payments-db.json` daily**, for example with a Task Scheduler copy.
+6. **Live smoke test:** a real request for 1 SAR × 1 month, paid with a real card. Then refund it in the Moyasar dashboard.
+7. **Close or cancel the test tickets** in Jira.
+
 ## Webhook (optional)
 
 Polling every 2 minutes is enough. For instant updates, expose only this path through the reverse proxy:

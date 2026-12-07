@@ -903,15 +903,17 @@ async function reconcileOpenInvoices() {
 
 // ─── STEP 3: DAILY RUN (09:00 Riyadh) — links, reminders, overdue, suspension ─
 let lastDailyRunMem = null;
-async function dailyRun() {
+async function dailyRun({ record = true } = {}) {
   const keys = Object.values(loadDb().plans).filter(p => p.state === "active").map(p => p.key);
   log(`📅 daily run ${today()} — ${keys.length} active plan(s)`);
   for (const key of keys) {
     try { await withLock(key, () => dailyForPlan(key)); }
     catch (e) { console.error(`[Pay] ❌ daily ${key}: ${e.message}`); }
   }
+  if (!record) return keys;
   lastDailyRunMem = today();
   if (!PAY_DRY_RUN) mutate(db => { db.meta.lastDailyRun = today(); });
+  return keys;
 }
 
 async function dailyForPlan(key) {
@@ -1222,6 +1224,31 @@ function mount(app) {
     dailyRun().catch(e => console.error(`[Pay] ❌ daily: ${e.message}`));
     res.json({ ok: true, message: "daily run triggered" });
   });
+  // TEST MODE ONLY: run the 09:00 job as if today were ?date=YYYY-MM-DD, to walk
+  // a schedule (next link, reminders, overdue, suspension) without waiting weeks.
+  // Refused with a live key. Does not touch the real daily-run bookkeeping.
+  app.post("/payments/test/simulate-day", requireKey, async (req, res) => {
+    if (!TEST_MODE) return res.status(403).json({ error: "only available with a sk_test_ key" });
+    const d = String(req.query.date || "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return res.status(400).json({ error: "date=YYYY-MM-DD is required" });
+    if (polling) return res.status(409).json({ error: "a poll is running — try again in a few seconds" });
+    polling = true;                                   // keeps the regular poll out while the clock is moved
+    const realClock = clock;
+    const fakeNow = Date.parse(`${d}T${String(DAILY_HOUR).padStart(2, "0")}:30:00Z`) - TZ_OFFSET_MIN * 60000;
+    clock = () => fakeNow;
+    try {
+      log(`🧪 simulating the daily run for ${d}`);
+      const keys = await dailyRun({ record: false });
+      const db = loadDb();
+      res.json({ simulated: d, plans: keys.map(k => ({ key: k, status: progressText(db.plans[k]), label: statusLabel(db.plans[k]) })) });
+    } catch (e) {
+      res.status(500).json({ error: e.message });
+    } finally {
+      clock = realClock;
+      polling = false;
+    }
+  });
+
   // Preview an email card in the browser: /payments/preview/installment?key=…
   app.get("/payments/preview/:kind", requireKey, (req, res) => {
     const logo = path.join(__dirname, "assets", "alsalama-logo.png");
