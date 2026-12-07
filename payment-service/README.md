@@ -30,7 +30,7 @@ Example: 6,900 SAR over 3 months with the discount = 3 × 1,725.00 SAR. Installm
 | 11 Jan (due + 7 days grace + 3) | → **Payment Overdue** + email. Reminders continue every 48 h |
 | Paid while overdue | → back to **Training In Progress** automatically |
 | 31 Jan (due + 30) | → **Training Suspended** + email. Automatic reminders stop. If it's paid afterwards, the service comments and the Academy moves the ticket back manually |
-| All paid | `fully_paid` label. Monthly Payment = "Fully paid · 3/3" |
+| All paid | `fully_paid` label. Installments Paid = "3 of 3 paid · fully paid" |
 
 **One link at a time:** the next installment's link only goes out once the previous one is paid. The trainee never has two open links.
 
@@ -60,7 +60,9 @@ Unpaid installments are cancelled, and refunds go to Finance.
 | Field | Content |
 |---|---|
 | Payment Link (`14189`) | The current open link |
-| Monthly Payment (`14661`) | `Installment 2 of 3 · 1,725.00 SAR · due 01 Jan 2027 · paid 1/3 (1,725.00 SAR of 5,175.00 SAR) · 25% discount` |
+| Installments Paid (`14661`) | `1 of 3 paid · next: installment 2 · 1,725.00 SAR · due 01 Jan 2027`. Adds `· OVERDUE` / `· training suspended` when late |
+| Amount Paid (`14662`) | `1,725.00 SAR of 5,175.00 SAR` |
+| Total after discount (your new field, `PAY_CF_TOTAL_AFTER_DISCOUNT`) | Only with the relative discount: `5,175.00 SAR after 25% discount (was 6,900.00 SAR) · 3 × 1,725.00 SAR`. Empty otherwise |
 | Payment Status Label (`14660`) | `discount_applied` + one of `installment_due`, `payment_up_to_date`, `payment_overdue`, `training_suspended`, `fully_paid`, `billing_stopped`. Other labels are left alone |
 
 Useful filter: `project = ASAC AND "Payment Status Label" = payment_overdue`.

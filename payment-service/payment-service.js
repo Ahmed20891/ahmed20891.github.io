@@ -19,7 +19,8 @@
  *      grace + 3 days → "Payment Overdue" → due + 30 days → "Training Suspended"
  *    • any Done-category status stops billing (except Failed Payment / Clearance)
  *  Every step: email card (trainee + CC) + public comment, and the ticket's
- *  "Monthly Payment" / "Payment Status Label" fields are kept up to date.
+ *  "Installments Paid", "Amount Paid", "Payment Status Label" (and optionally
+ *  "Total after discount") fields are kept up to date.
  *
  *  Also emails the trainee when a ticket enters "Documents Submission".
  *
@@ -71,7 +72,9 @@ const CF_RELATIVE      = env("PAY_CF_RELATIVE",      "customfield_13456");  // R
 const CF_TRAINEE_NAME  = env("PAY_CF_TRAINEE_NAME",  "customfield_13434");
 const CF_TRAINEE_ID    = env("PAY_CF_TRAINEE_ID",    "customfield_13457");
 const CF_INVOICE_URL   = env("PAY_CF_INVOICE_URL",   "customfield_14189");  // Payment Link (URL)
-const CF_PROGRESS      = env("PAY_CF_PROGRESS",      "customfield_14661");  // Monthly Payment (read-only text)
+const CF_PROGRESS      = env("PAY_CF_PROGRESS",      "customfield_14661");  // Installments Paid (read-only text)
+const CF_AMOUNT_PAID   = env("PAY_CF_AMOUNT_PAID",   "customfield_14662");  // Amount Paid (read-only text)
+const CF_DISCOUNTED    = env("PAY_CF_TOTAL_AFTER_DISCOUNT");                // Total after discount (read-only text); blank = off
 const CF_STATUS_LABELS = env("PAY_CF_STATUS_LABELS", "customfield_14660");  // Payment Status Label (labels)
 const CF_CONTACT_EMAIL = env("CF_CONTACT_EMAIL");                           // optional, same as certificate service
 const CF_REQUEST_TYPE  = "customfield_10010";
@@ -276,7 +279,7 @@ async function jira(method, route, body) {
 const ISSUE_FIELDS = [
   "summary", "status", "reporter", "statuscategorychangedate", CF_REQUEST_TYPE,
   CF_TOTAL_COST, CF_DURATION, CF_RELATIVE, CF_TRAINEE_NAME, CF_TRAINEE_ID,
-  CF_INVOICE_URL, CF_PROGRESS, CF_STATUS_LABELS, CF_CONTACT_EMAIL,
+  CF_INVOICE_URL, CF_PROGRESS, CF_AMOUNT_PAID, CF_DISCOUNTED, CF_STATUS_LABELS, CF_CONTACT_EMAIL,
 ].filter(Boolean).join(",");
 
 const getIssue = key => jira("GET", `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${ISSUE_FIELDS}`);
@@ -569,18 +572,25 @@ function statusLabel(plan) {
   return LABEL.upToDate;
 }
 
+// "Installments Paid":  1 of 3 paid · next: installment 2 · 1,725.00 SAR · due 01 Jan 2027
 function progressText(plan) {
   const paid = paidSoFar(plan);
-  const tail = ` · paid ${paid.count}/${plan.months} (${fmt(paid.amount)} of ${fmt(plan.total)})` +
-               (plan.discountPct ? ` · ${plan.discountPct}% discount` : "");
-  if (plan.state === "stopped") return `Billing stopped${tail}`;
+  const head = `${paid.count} of ${plan.months} paid`;
+  if (plan.state === "stopped") return `${head} · billing stopped`;
   const cur = currentInstallment(plan);
-  if (!cur) return `Fully paid · ${plan.months}/${plan.months} (${fmt(plan.total)})`;
-  const due = !plan.anchor ? "due before training starts" : `due ${dateEn(cur.due)}`;
-  return `Installment ${cur.n} of ${plan.months} · ${fmt(cur.amount)} · ${due}${tail}`.slice(0, 255);
+  if (!cur) return `${head} · fully paid`;
+  const due  = !plan.anchor ? "due before training starts" : `due ${dateEn(cur.due)}`;
+  const late = cur.suspendedOn ? " · training suspended" : cur.overdueOn ? " · OVERDUE" : "";
+  return `${head} · next: installment ${cur.n} · ${fmt(cur.amount)} · ${due}${late}`.slice(0, 255);
 }
+// "Amount Paid":  1,725.00 SAR of 5,175.00 SAR
+const amountPaidText = plan => `${fmt(paidSoFar(plan).amount)} of ${fmt(plan.total)}`;
+// "Total after discount" (only when the relative discount applies)
+const discountedText = plan => plan.discountPct
+  ? `${fmt(plan.total)} after ${plan.discountPct}% discount (was ${fmt(plan.totalBase)}) · ${plan.months} × ${fmt(plan.monthly)}`.slice(0, 255)
+  : null;
 
-// Writes "Monthly Payment" and "Payment Status Label" — only when they changed.
+// Writes the ticket's payment fields — each one only when its value changed.
 async function refreshJira(key, issue) {
   const plan = getPlan(key);
   if (!plan) return;
@@ -594,8 +604,10 @@ async function refreshJira(key, issue) {
   const same = wanted.length === current.length && wanted.every(l => current.includes(l));
   if (!same) await updateField(key, CF_STATUS_LABELS, wanted);
 
-  const text = progressText(plan);
-  if (text !== (f[CF_PROGRESS] || "")) await updateField(key, CF_PROGRESS, text);
+  const texts = [[CF_PROGRESS, progressText(plan)], [CF_AMOUNT_PAID, amountPaidText(plan)], [CF_DISCOUNTED, discountedText(plan)]];
+  for (const [field, value] of texts) {
+    if (field && (value || null) !== (f[field] || null)) await updateField(key, field, value);
+  }
 }
 
 // ─── INVOICES ─────────────────────────────────────────────────────────────────
